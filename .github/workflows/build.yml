@@ -1,0 +1,62 @@
+name: Build patched Paradev CLI
+on:
+  push:
+    paths:
+      - .github/workflows/build.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout pinned public upstream
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          repository: ParadevAI/Paradev
+          ref: 2f2e2f702294a95b286c614c36fc787311903dbf
+          persist-credentials: false
+      - name: Apply exact timeout patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("packages/cli/src/lib/host/spawn.ts")
+          s = p.read_text()
+          old = "const HEALTH_POLL_TIMEOUT_MS = 10_000;"
+          new = "const HEALTH_POLL_TIMEOUT_MS = 60_000;"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          assert p.read_text().replace(new, old) == s
+          PY
+          git diff --check
+          git diff -- packages/cli/src/lib/host/spawn.ts
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+      - name: Install dependencies per upstream Linux workflow
+        run: |
+          set -euo pipefail
+          bun install --frozen --ignore-scripts
+          PTY_DIR=$(ls -d node_modules/.bun/node-pty@*/node_modules/node-pty)
+          (cd "$PTY_DIR" && npx --yes node-gyp rebuild)
+          npm rebuild @parcel/watcher
+      - name: Build distribution
+        working-directory: packages/cli
+        run: bun run build:dist --target=linux-x64
+      - name: Smoke test
+        run: |
+          bash packages/cli/scripts/smoke-test.sh "$PWD/packages/cli/dist/superset-linux-x64" linux-x64
+          cd packages/cli/dist
+          sha256sum superset-linux-x64.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: paradev-linux-x64-timeout60
+          path: |
+            packages/cli/dist/superset-linux-x64.tar.gz
+            packages/cli/dist/SHA256SUMS
+          retention-days: 1
+          if-no-files-found: error
